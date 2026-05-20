@@ -1,0 +1,318 @@
+---
+title: "Lagged associations and DLMs"
+output:
+  pdf_document:
+    toc: true
+date: "2026-04-23"
+author: "Mathilde Le Vu, Pauline Rebouillat, and Anaïs Teyton"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# libraries
+
+```{r warning=FALSE}
+library(dplyr)
+library(tidyverse)
+library(splines)
+library(Epi)
+library(zoo) # For rolling means
+library(dlnm)
+```
+
+# Open the data
+
+```{r}
+load("databasesR.RData")
+```
+
+# Data cleaning
+
+```{r}
+paris <- paris %>%
+  rename(publ_holiday=jours_fériés, 
+         holidays=Vacances,
+         tempmean=tempmoy)%>%
+  mutate(dow = Jours,
+         month = month(Dates),
+         year = year(Dates),
+         day = as.numeric(day(Dates)),
+         day_of_year = yday(Dates),
+         across(c(holidays, publ_holiday, dow), as.factor),
+         tot_cpdc = cv_cpdc + respi_cpdc,
+         tot_cpdc_75 = cv75_cpdc + respi75_cpdc,
+         day_seas=yday(Dates),
+         time = 1:n()) %>%
+  select(Dates, dow, month, year, day, day_of_year, day_seas,holidays, 
+         publ_holiday,time,
+         tot_cpdc, tot_cpdc_75, 
+         tempmin, tempmax, tempmean)
+```
+
+# Visualize the data
+
+```{r}
+# Daily deaths
+plot(paris$Dates,paris$tot_cpdc,ylab="Deaths",xlab="Date",cex=0.6,col=2,
+ main="Time series of daily deaths")
+# Daily temperature
+plot(paris$Dates,paris$tempmean,ylab="Temperature (°C)",xlab="Date",cex=0.6,col=4,
+ main="Time series of daily mean temperature")
+```
+
+**Question:** Which temporal patterns do you see?
+
+# Modelling
+
+## Simplest model: daily deaths and same-day temperature
+
+```{r}
+mod_d0 <- glm(tot_cpdc ~ tempmean + 
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+ci.exp(mod_d0, subset="tempmean")
+```
+
+**Question:** Can you interpret the result?
+
+## Considering lags:
+
+### Created lagged/moving average variables
+
+```{r}
+paris <- paris%>%
+  mutate(tempmean01=rollmean(tempmean,k=2, align="right", fill=NA),
+         tempmean07=rollmean(tempmean,k=7, align="right", fill=NA),
+         # here you can try other moving averages
+         tempmeanl1=lag(tempmean,1),
+         tempmeanl2=lag(tempmean,2),
+         tempmeanl3=lag(tempmean,3),
+         tempmeanl4=lag(tempmean,4),
+         tempmeanl5=lag(tempmean,5),
+         tempmeanl6=lag(tempmean,6),
+         tempmeanl7=lag(tempmean,7))
+```
+
+#### Moving average of same day & previous day temperatures
+
+```{r}
+mod_d01 <- glm(tot_cpdc ~ tempmean01 + 
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+ci.exp(mod_d01, subset="tempmean01")
+```
+
+#### Moving average of same day & 7 previous days temperatures
+
+```{r}
+mod_d07 <- glm(tot_cpdc ~ tempmean07 + 
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+ci.exp(mod_d07, subset="tempmean07")
+```
+
+**Question:** How does the effect estimate vary when we increase the lag number? How can you explain it?
+
+### Separate models for each lag
+
+```{r}
+mod_d1 <- glm(tot_cpdc ~ tempmeanl1+
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+mod_d2 <- glm(tot_cpdc ~ tempmeanl2+
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+mod_d3 <- glm(tot_cpdc ~ tempmeanl3+
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+mod_d4 <- glm(tot_cpdc ~ tempmeanl4+
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+mod_d5 <- glm(tot_cpdc ~ tempmeanl5+
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+mod_d6 <- glm(tot_cpdc ~ tempmeanl6+
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+mod_d7 <- glm(tot_cpdc ~ tempmeanl7+
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+
+df_separate_models<-as.data.frame(rbind(ci.exp(mod_d0, subset="tempmean"),
+       ci.exp(mod_d1, subset="tempmeanl1"),
+       ci.exp(mod_d2, subset="tempmeanl2"),
+       ci.exp(mod_d3, subset="tempmeanl3"),
+       ci.exp(mod_d4, subset="tempmeanl4"),
+       ci.exp(mod_d5, subset="tempmeanl5"),
+       ci.exp(mod_d6, subset="tempmeanl6"),
+       ci.exp(mod_d7, subset="tempmeanl7")))
+df_separate_models
+```
+
+### Separate terms for each lag in the same model
+
+```{r}
+mod_d07s <- glm(tot_cpdc ~ tempmean + tempmeanl1+ tempmeanl2 + tempmeanl3 + tempmeanl4 + tempmeanl5 + tempmeanl6 + tempmeanl7 +
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+ci.exp(mod_d07s, subset=c("tempmean"))
+```
+
+### Compare values
+
+```{r}
+df<-as.data.frame(rbind(cbind(model="same day temp",ci.exp(mod_d0,subset="tempmean")),
+       cbind(model="moving avg lag 0-1",ci.exp(mod_d01, subset="tempmean01")),
+       cbind(model="moving avg lag 0-7",ci.exp( mod_d07, subset="tempmean07")),
+       cbind(model="one model for each lag",df_separate_models),
+       cbind(model="lags separately in the same model",ci.exp(mod_d07s, subset=c("tempmean")))))
+df
+write.csv2(df,"RRlag.csv") 
+```
+
+### Cross-bases
+
+#### Integer: assigns a different parameter to each lag, unconstrained
+
+```{r}
+# Define the cross basis
+cbtempint <- crossbasis(paris$tempmean, 
+                        lag=7, 
+                        argvar=list(fun="lin"), # linear in the exposure dimension
+                        arglag=list(fun="integer"))
+summary(cbtempint)
+
+mod_cb07 <- glm(tot_cpdc ~ cbtempint +
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+
+ci.exp(mod_cb07, subset="cbtempint", ctr.mat=diag(8))
+```
+
+**Question:** How does it compare to the previous model?
+
+#### Cubic polynomial: constrained
+
+```{r}
+# Define the cross-basis
+cb_temp_cubpol <- crossbasis(paris$tempmean,
+                      lag = 7,
+                      argvar = list(fun = "lin"),
+                      arglag = list(fun = "poly", degree = 3))  # cubic polynomial across lags
+summary(cb_temp_cubpol)
+
+# Model
+mod_cubpol <- glm(tot_cpdc ~ cb_temp_cubpol +
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+
+# Crosspred
+cp_temp_cubpol <- crosspred(cb_temp_cubpol, mod_cubpol,
+  at = -5:33, cen=median(paris$tempmean))
+```
+
+crosspred uses the fitted model to :
+
+\- get lag- and temperature-specific associations
+
+\- combine lag-specific effects into an overall cumulative association
+
+#### Lag- and temperature-specific RR
+
+```{r}
+#lag 1
+cbind(cp_temp_cubpol$matRRfit["10", "lag1"],cp_temp_cubpol$matRRlow["10", "lag1"],cp_temp_cubpol$matRRhigh["10", "lag1"])
+cbind(cp_temp_cubpol$matRRfit["30", "lag1"],cp_temp_cubpol$matRRlow["30", "lag1"],cp_temp_cubpol$matRRhigh["30", "lag1"])
+# lag 2
+cbind(cp_temp_cubpol$matRRfit["10", "lag2"],cp_temp_cubpol$matRRlow["10", "lag2"],cp_temp_cubpol$matRRhigh["10", "lag2"])
+cbind(cp_temp_cubpol$matRRfit["30", "lag2"],cp_temp_cubpol$matRRlow["30", "lag2"],cp_temp_cubpol$matRRhigh["30", "lag2"])
+```
+
+#### Spline: constrained
+
+```{r}
+# Define cross basis
+cbtempspl <- crossbasis(paris$tempmean, lag=7, argvar=list(fun="lin"),
+  arglag=list(fun="ns",knots=logknots(7, nk=2)))
+summary(cbtempspl)
+
+# Model
+mod_tempspl <- glm(tot_cpdc ~ cbtempspl +
+             dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+
+# Crosspred
+cptempspl <- crosspred(cbtempspl, mod_tempspl, at=-5:33, cen=median(paris$tempmean))
+```
+
+### Lag-response at specific temperatures
+
+Note: var is to chose the specific temperature at which you want to see the effect
+
+```{r}
+plot(cp_temp_cubpol, var=30, # choose the temperature at which you want to see the effect
+      ylab="RR", 
+  main="cubic polynomial")
+```
+
+```{r}
+plot(cptempspl, var=30, ylab="RR", 
+  main="spline")
+```
+
+### Exposure-response at specific lags
+
+Note: lag is to chose the specific lag at which you want to see the effect
+
+```{r}
+plot(cp_temp_cubpol, lag=1, # choose the lag at which you want to see the effect
+      ylab="RR", 
+  main="cubic polynomial")
+```
+
+```{r}
+plot(cptempspl, lag=1, ylab="RR", 
+  main="spline")
+```
+
+### Cumulative exposure-response across all lags
+
+```{r}
+plot(cp_temp_cubpol, "overall", ylab="RR", xlab="Temperature (°C)", main="cubic polynomial")
+```
+
+```{r}
+plot(cptempspl, "overall", ylab="RR", xlab="Temperature (°C)", main="spline")
+```
+
+### Compare risks depending on the type of constraint (polynomial or spline)
+
+```{r}
+df_cubpol <-data.frame(
+  temperature = c("0°C","10°C","25°C","30°C"),
+  IRR     = cp_temp_cubpol$allRRfit[c("0","10","25","30")],
+  IRR_2.5 = cp_temp_cubpol$allRRlow[c("0","10","25","30")],
+  IRR_97.5= cp_temp_cubpol$allRRhigh[c("0","10","25","30")]
+)
+df_cubpol
+```
+
+```{r}
+df_spl <-data.frame(
+  temperature = c("0°C","10°C","25°C","30°C"),
+  IRR     = cptempspl$allRRfit[c("0","10","25","30")],
+  IRR_2.5 = cptempspl$allRRlow[c("0","10","25","30")],
+  IRR_97.5= cptempspl$allRRhigh[c("0","10","25","30")]
+)
+df_spl
+```
+
+```{r}
+df3 <- rbind(cbind(DLM="cubic polynomial",df_cubpol), cbind(DLM="spline",df_spl))
+df3
+write.csv2(df3,"RRoverall_cumul_lag_constrained.csv") 
+```
+
+**Question:** How can you interpret these overall cumulative risks?

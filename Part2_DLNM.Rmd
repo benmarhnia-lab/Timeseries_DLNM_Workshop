@@ -1,0 +1,371 @@
+---
+title: "Worskshop Time series May 26 - part 2 - DLNM"
+author: "Pauline Rebouillat, Mathilde Le Vu and Anaïs Teyton"
+date: "2026-04-27"
+output:
+  pdf_document:
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Libraries
+```{r include=FALSE}
+library(rmarkdown)
+library(knitr)
+library(tinytex)
+library("dplyr")
+library("lubridate")
+library("dlnm")
+library("tidyr")
+library("ggplot2")
+library("splines")
+library(stats)
+```
+
+# Load the data 
+This is not needed if you have already loaded the data in part 1
+```{r cars}
+load("databasesR.RData")
+```
+
+# Data cleaning 
+This is not needed if you have already loaded and cleaned the data in part 1
+```{r}
+paris <- paris %>%
+  rename(publ_holiday=jours_fériés, 
+         holidays=Vacances,
+         tempmean=tempmoy)%>%
+  mutate(dow = Jours,
+         month = month(Dates),
+         year = year(Dates),
+         day = as.numeric(day(Dates)),
+         day_of_year = yday(Dates),
+         across(c(holidays, publ_holiday, dow), as.factor),
+         tot_cpdc = cv_cpdc + respi_cpdc,
+         tot_cpdc_75 = cv75_cpdc + respi75_cpdc,
+         day_seas=yday(Dates),
+         time = 1:n()) %>%
+  select(Dates, dow, month, year, day, day_of_year, day_seas,holidays, publ_holiday,time,
+         tot_cpdc, tot_cpdc_75, 
+         tempmin, tempmax, tempmean)
+```
+
+# Model 10/50/90
+## Define the cross-basis
+We're going to define the cross-basis (in a similar way to the DLM)
+We keep a lag of 7
+To model a smoother exposure response function, we add knots to the spline at the 10th/50th/90th percentiles and equally spaced log-values for the lag-response function 
+```{r}
+cbtemp_dlnm_105090 <- crossbasis(paris$tempmean,
+  lag = 7,
+  argvar = list(fun = "ns", knots = quantile(paris$tempmean, c(0.10, 0.50, 0.90), na.rm = TRUE),
+    Bound = range(paris$tempmean, na.rm = TRUE)),
+  arglag = list(fun = "ns", knots = logknots(7, nk = 2)))
+summary(cbtemp_dlnm_105090)
+
+```
+## Model
+Now we run the same model as in part 1 with the new specifications for the cross basis 
+```{r}
+model_dlnm_105090k <- glm(tot_cpdc ~ cbtemp_dlnm_105090 + 
+                                 dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+
+#crosspred
+cp_temp_dlnm_105090 <- crosspred(cbtemp_dlnm_105090,model_dlnm_105090k,at=-5:33,cen=median(paris$tempmean))
+```
+
+## Extract RRs 
+Are they different from the ones in the DLM models ?
+```{r}
+cbind(cp_temp_dlnm_105090$allRRfit,cp_temp_dlnm_105090$allRRlow, cp_temp_dlnm_105090$allRRhigh)["0",]
+cbind(cp_temp_dlnm_105090$allRRfit,cp_temp_dlnm_105090$allRRlow, cp_temp_dlnm_105090$allRRhigh)["10",]
+cbind(cp_temp_dlnm_105090$allRRfit,cp_temp_dlnm_105090$allRRlow, cp_temp_dlnm_105090$allRRhigh)["25",]
+cbind(cp_temp_dlnm_105090$allRRfit,cp_temp_dlnm_105090$allRRlow, cp_temp_dlnm_105090$allRRhigh)["30",]
+```
+## Plot the overall cumulative exposure-response
+What differences do you notice with the exposure-response functions from the part 1 (DLM) ?
+```{r}
+plot_105090<-plot(cp_temp_dlnm_105090, "overall", ylab="RR", xlab="Temperature (°C)", main="DLNM knots 10/50/90 lag 7")
+```
+
+We will try the same model with a different centering point - same knots
+Based on the previous plot, what do you think is the Minimum Mortality Temperature in Paris on this time period ?
+
+Let's calculate the Minimum Mortality Temperature 
+```{r}
+MMT <- cp_temp_dlnm_105090$predvar[which.min(cp_temp_dlnm_105090$allRRfit)]
+MMT
+```
+
+Let's try a model centered on MMT
+
+## Define the cross-basis
+
+We're going to define the cross-basis (in a similar way to the DLM)
+
+We keep a lag of 7 and the same knots for the spline
+```{r}
+cbtemp_dlnm_105090_MMT <- crossbasis(paris$tempmean,
+  lag = 7,
+  argvar = list(fun = "ns", knots = quantile(paris$tempmean, c(0.10, 0.50, 0.90), na.rm = TRUE),
+    Bound = range(paris$tempmean, na.rm = TRUE)),
+  arglag = list(fun = "ns", knots = logknots(7, nk = 2)))
+summary(cbtemp_dlnm_105090_MMT)
+
+```
+## Model
+Now we run the same model as in part 1 with the new specifications for the cross basis 
+```{r}
+model_dlnm_105090k_MMT <- glm(tot_cpdc ~ cbtemp_dlnm_105090_MMT + 
+                                 dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+
+#crosspred, centering at MMT
+cp_temp_dlnm_105090_MMT <- crosspred(cbtemp_dlnm_105090_MMT,model_dlnm_105090k_MMT,at=-5:33,cen=19)
+```
+
+## Extract RRs 
+```{r}
+cbind(cp_temp_dlnm_105090_MMT$allRRfit,cp_temp_dlnm_105090_MMT$allRRlow, cp_temp_dlnm_105090_MMT$allRRhigh)["0",]
+cbind(cp_temp_dlnm_105090_MMT$allRRfit,cp_temp_dlnm_105090_MMT$allRRlow, cp_temp_dlnm_105090_MMT$allRRhigh)["10",]
+cbind(cp_temp_dlnm_105090_MMT$allRRfit,cp_temp_dlnm_105090_MMT$allRRlow, cp_temp_dlnm_105090_MMT$allRRhigh)["25",]
+cbind(cp_temp_dlnm_105090_MMT$allRRfit,cp_temp_dlnm_105090_MMT$allRRlow, cp_temp_dlnm_105090_MMT$allRRhigh)["30",]
+```
+## Plot the overall cumulative exposure-response
+What differences do you notice with the previous model ?
+```{r}
+plot_105090_MMT<-plot(cp_temp_dlnm_105090_MMT, "overall", ylab="RR", xlab="Temperature (°C)", main="DLNM knots 10/50/90 lag 7")
+```
+
+# Model 50/90
+
+## Define the cross-basis
+
+Let's try other specifications 
+
+We add knots to the spline at the 50th and 90th percentiles and equally spaced log-values for the lag-response function 
+```{r}
+cbtemp_dlnm_5090 <- crossbasis(paris$tempmean,
+  lag = 7,
+  argvar = list(fun = "ns", knots = quantile(paris$tempmean, c(0.50, 0.90), na.rm = TRUE),
+    Bound = range(paris$tempmean, na.rm = TRUE)),
+  arglag = list(fun = "ns", knots = logknots(7, nk = 2)))
+summary(cbtemp_dlnm_5090)
+
+```
+## Model
+```{r}
+model_dlnm_5090k <- glm(tot_cpdc ~ cbtemp_dlnm_5090 + 
+                                 dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+
+#crosspred
+cp_temp_dlnm_5090 <- crosspred(cbtemp_dlnm_5090,model_dlnm_5090k,at=-5:33,cen=MMT)
+```
+
+## Extract RRs 
+```{r}
+cbind(cp_temp_dlnm_5090$allRRfit,cp_temp_dlnm_5090$allRRlow, cp_temp_dlnm_5090$allRRhigh)["0",]
+cbind(cp_temp_dlnm_5090$allRRfit,cp_temp_dlnm_5090$allRRlow, cp_temp_dlnm_5090$allRRhigh)["10",]
+cbind(cp_temp_dlnm_5090$allRRfit,cp_temp_dlnm_5090$allRRlow, cp_temp_dlnm_5090$allRRhigh)["25",]
+cbind(cp_temp_dlnm_5090$allRRfit,cp_temp_dlnm_5090$allRRlow, cp_temp_dlnm_5090$allRRhigh)["30",]
+```
+## Plot the overall cumulative exposure-response
+
+What differences do you notice with previous knots specifications ?
+
+```{r}
+plot_5090<-plot(cp_temp_dlnm_5090, "overall", ylab="RR", xlab="Temperature (°C)", main="DLNM knots 50/90 lag 7")
+```
+
+# Model 75/90
+
+## Define the cross-basis
+
+Let's try other specifications 
+
+We add knots to the spline at the 75th and 90th percentiles and equally spaced log-values for the lag-response function 
+```{r}
+cbtemp_dlnm_7590 <- crossbasis(paris$tempmean,
+  lag = 7,
+  argvar = list(fun = "ns", knots = quantile(paris$tempmean, c(0.75, 0.90), na.rm = TRUE),
+    Bound = range(paris$tempmean, na.rm = TRUE)),
+  arglag = list(fun = "ns", knots = logknots(7, nk = 2)))
+summary(cbtemp_dlnm_7590)
+
+```
+## Model
+```{r}
+model_dlnm_7590k <- glm(tot_cpdc ~ cbtemp_dlnm_7590 + 
+                                 dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+
+#crosspred
+cp_temp_dlnm_7590 <- crosspred(cbtemp_dlnm_7590,model_dlnm_7590k,at=-5:33,cen=MMT)
+```
+
+## Extract RRs 
+```{r}
+cbind(cp_temp_dlnm_7590$allRRfit,cp_temp_dlnm_7590$allRRlow, cp_temp_dlnm_7590$allRRhigh)["0",]
+cbind(cp_temp_dlnm_7590$allRRfit,cp_temp_dlnm_7590$allRRlow, cp_temp_dlnm_7590$allRRhigh)["10",]
+cbind(cp_temp_dlnm_7590$allRRfit,cp_temp_dlnm_7590$allRRlow, cp_temp_dlnm_7590$allRRhigh)["25",]
+cbind(cp_temp_dlnm_7590$allRRfit,cp_temp_dlnm_7590$allRRlow, cp_temp_dlnm_7590$allRRhigh)["30",]
+```
+
+## Plot the overall cumulative exposure-response
+
+What differences do you notice with previous knots specifications ?
+```{r}
+plot_7590<-plot(cp_temp_dlnm_7590, "overall", ylab="RR", xlab="Temperature (°C)", main="DLNM knots 75/90 lag 7")
+```
+
+# Model 75/90/99
+
+## Define the cross-basis
+
+Let's try other specifications 
+
+We add knots to the spline at the 75th/90th/99th and equally spaced log-values for the lag-response function 
+```{r}
+cbtemp_dlnm_759099 <- crossbasis(paris$tempmean,
+  lag = 7,
+  argvar = list(fun = "ns", knots = quantile(paris$tempmean, c(0.75, 0.90,0.99), na.rm = TRUE),
+    Bound = range(paris$tempmean, na.rm = TRUE)),
+  arglag = list(fun = "ns", knots = logknots(7, nk = 2)))
+summary(cbtemp_dlnm_759099)
+```
+
+## Model
+```{r}
+model_dlnm_759099k <- glm(tot_cpdc ~ cbtemp_dlnm_759099 + 
+                                 dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris, family = quasipoisson)
+
+#crosspred
+cp_temp_dlnm_759099 <- crosspred(cbtemp_dlnm_759099,model_dlnm_759099k,at=-5:33,cen=MMT)
+```
+
+## Extract RRs 
+```{r}
+cbind(cp_temp_dlnm_759099$allRRfit,cp_temp_dlnm_759099$allRRlow, cp_temp_dlnm_759099$allRRhigh)["0",]
+cbind(cp_temp_dlnm_759099$allRRfit,cp_temp_dlnm_759099$allRRlow, cp_temp_dlnm_759099$allRRhigh)["10",]
+cbind(cp_temp_dlnm_759099$allRRfit,cp_temp_dlnm_759099$allRRlow, cp_temp_dlnm_759099$allRRhigh)["25",]
+cbind(cp_temp_dlnm_759099$allRRfit,cp_temp_dlnm_759099$allRRlow, cp_temp_dlnm_759099$allRRhigh)["30",]
+```
+## Plot the overall cumulative exposure-response
+What differences do you notice with previous knots specifications ?
+```{r}
+plot_759099<-plot(cp_temp_dlnm_759099, "overall", ylab="RR", xlab="Temperature (°C)", main="DLNM knots 75/90/99 lag 7")
+```
+
+# Comparison between models 
+What do you think of the differences between the models ? 
+Do you think that one model is more appropriate ?
+Do you want to try other specifications ? 
+
+
+# Differences between warm and cold temperatures 
+We will plot the lag response at different temperatures
+
+```{r}
+plot(cp_temp_dlnm_7590, var=8, # choose the temperature at which you want to see the effect
+      ylab="RR",
+     main="DLNM knots 75/90 lag 7")
+plot(cp_temp_dlnm_7590, var=30, # choose the temperature at which you want to see the effect
+      ylab="RR",
+     main="DLNM knots 75/90 lag 7")
+```
+
+# Model only on summer
+
+We will try to fit a model only on summer months (May-September)
+
+```{r}
+paris_summer <- paris %>%
+  filter(month<10 & month>4) %>%
+  mutate(day_seas = ifelse(leap_year(year),
+                           yday(Dates) - 121,  
+                           yday(Dates) - 120), 
+         time = 1:n()) 
+```
+
+## Definition of the crossbasis 
+We keep lag 7 and the knots at 75/90 for the spline
+```{r}
+cbtemp_dlnm_summer <- crossbasis(paris_summer$tempmean,
+  lag = 7,
+  argvar = list(fun = "ns", knots = quantile(paris_summer$tempmean, c(0.75, 0.90), na.rm = TRUE),
+    Bound = range(paris_summer$tempmean, na.rm = TRUE)),
+  arglag = list(fun = "ns", knots = logknots(7, nk = 2)))
+
+summary(cbtemp_dlnm_summer)
+```
+
+## Model 
+
+We need to change the range of temperatures 
+```{r}
+model_dlnm_summer_7590k <- glm(tot_cpdc ~ cbtemp_dlnm_summer + 
+                                 dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris_summer, family = quasipoisson)
+
+#crosspred / we need to change the min and max temperatures
+cp_temp_dlnm_summer <- crosspred(cbtemp_dlnm_summer,model_dlnm_summer_7590k,at=7:33,cen=MMT)
+```
+
+## Extract RRs 
+```{r}
+cbind(cp_temp_dlnm_summer$allRRfit,cp_temp_dlnm_summer$allRRlow, cp_temp_dlnm_summer$allRRhigh)["10",]
+cbind(cp_temp_dlnm_summer$allRRfit,cp_temp_dlnm_summer$allRRlow, cp_temp_dlnm_summer$allRRhigh)["25",]
+cbind(cp_temp_dlnm_summer$allRRfit,cp_temp_dlnm_summer$allRRlow, cp_temp_dlnm_summer$allRRhigh)["30",]
+```
+
+Do you notice differences with the whole year model (model with knots 75/90)? 
+
+## Plot the overall cumulative exposure-response
+```{r}
+plot_7590_summer<-plot(cp_temp_dlnm_summer, "overall", ylab="RR", xlab="Temperature (°C)", main="DLNM knots 75/90 lag 7 summer")
+```
+
+# Model summer without 2003
+```{r}
+paris_summer_excl2003 <- paris_summer %>%
+  filter(year != 2003)
+```
+
+## Define the cross basis 
+```{r}
+cbtemp_dlnm_summer_excl2003 <- crossbasis(paris_summer_excl2003$tempmean,
+  lag = 7,
+  argvar = list(fun = "ns", knots = quantile(paris_summer_excl2003$tempmean, c(0.75, 0.90), na.rm = TRUE),
+    Bound = range(paris_summer_excl2003$tempmean, na.rm = TRUE)),
+  arglag = list(fun = "ns", knots = logknots(7, nk = 2)))
+```
+
+## Model 
+```{r}
+model_dlnm_summer_excl2003 <- glm(tot_cpdc ~ cbtemp_dlnm_summer_excl2003 + 
+                                 dow + publ_holiday + holidays+ ns(day_seas,df=4)+year,
+             data = paris_summer_excl2003, family = quasipoisson)
+
+#crosspred
+cp_temp_dlnm_summer_excl2003 <- crosspred(cbtemp_dlnm_summer_excl2003,model_dlnm_summer_excl2003,at=7:32,cen=MMT)
+```
+
+## Extract RRs 
+```{r}
+cbind(cp_temp_dlnm_summer_excl2003$allRRfit,cp_temp_dlnm_summer_excl2003$allRRlow, cp_temp_dlnm_summer_excl2003$allRRhigh)["10",]
+cbind(cp_temp_dlnm_summer_excl2003$allRRfit,cp_temp_dlnm_summer_excl2003$allRRlow, cp_temp_dlnm_summer_excl2003$allRRhigh)["25",]
+cbind(cp_temp_dlnm_summer_excl2003$allRRfit,cp_temp_dlnm_summer_excl2003$allRRlow, cp_temp_dlnm_summer_excl2003$allRRhigh)["30",]
+```
+
+## Plot the overall cumulative exposure-response
+```{r}
+plot_summer_excl2003<-plot(cp_temp_dlnm_summer_excl2003, "overall", ylab="RR", xlab="Temperature (°C)", main="DLNM knots 75/90 lag 7 summer excluding 2003")
+```
+
+Well done, you have computed your first DLNMs ! 
